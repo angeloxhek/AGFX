@@ -105,7 +105,6 @@ void agfx_ui_begin(agfx_ui_context_t* ctx, int start_x, int start_y) {
     ctx->row_h = 0;
     ctx->prev_w = 0;
     ctx->prev_h = 0;
-	ctx->current_item_id = 1; 
 }
 
 void agfx_ui_advance(agfx_ui_context_t* ctx, int w, int h) {
@@ -343,22 +342,31 @@ int agfx_ui_button_behavior(agfx_ui_context_t* ctx, int w, int h, int* out_x, in
     int x = ctx->cursor_x;
     int y = ctx->cursor_y;
 
-    int is_hover = (ctx->mouse_x >= x && ctx->mouse_x < x + w &&
+    int in_clip = 1;
+    if (ctx->surface) {
+        in_clip = (ctx->mouse_x >= ctx->surface->clip_x &&
+                   ctx->mouse_x <  ctx->surface->clip_x + ctx->surface->clip_w &&
+                   ctx->mouse_y >= ctx->surface->clip_y &&
+                   ctx->mouse_y <  ctx->surface->clip_y + ctx->surface->clip_h);
+    }
+
+    int is_hover = in_clip &&
+                   (ctx->mouse_x >= x && ctx->mouse_x < x + w &&
                     ctx->mouse_y >= y && ctx->mouse_y < y + h);
-    
-    if (is_hover) {
+
+    if (is_hover && (ctx->active_item == 0 || ctx->active_item == id)) {
         ctx->hot_item = id;
     }
 
-    if (is_hover && ctx->mouse_down) {
+    if (is_hover && ctx->mouse_clicked && ctx->active_item == 0) {
         ctx->active_item = id;
     }
 
-    int is_pressed = (ctx->active_item == id);
+    int is_pressed = (ctx->active_item == id && is_hover);
     int is_clicked = (is_hover && ctx->mouse_clicked);
 
     int new_state = is_pressed ? AGFX_UI_STATE_PRESSED :
-                   (is_hover   ? AGFX_UI_STATE_HOVER   : AGFX_UI_STATE_NORMAL);
+                   ((is_hover && (ctx->active_item == 0 || ctx->active_item == id)) ? AGFX_UI_STATE_HOVER : AGFX_UI_STATE_NORMAL);
 
     if (out_x) *out_x = x;
     if (out_y) *out_y = y;
