@@ -1,21 +1,137 @@
 #include "agfx_text.h"
 
+#if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFULL
+    #define AGFX_ONES_MASK  0x0101010101010101ULL
+    #define AGFX_HIGHS_MASK 0x8080808080808080ULL
+#else
+    #define AGFX_ONES_MASK  0x01010101U
+    #define AGFX_HIGHS_MASK 0x80808080U
+#endif
+
+#if defined(__x86_64__) || defined(__i386__) || defined(__aarch64__) || defined(__ARM_FEATURE_UNALIGNED)
+    #define AGFX_FAST_UNALIGNED_ACCESS 1
+#else
+    #define AGFX_FAST_UNALIGNED_ACCESS 0
+#endif
+
+typedef uintptr_t __attribute__((__may_alias__, __aligned__(1))) agfx_unaligned_word_t;
+typedef uintptr_t __attribute__((__may_alias__)) agfx_aligned_word_t;
+
+#define AGFX_HAS_ZERO_BYTE(w) (((w) - AGFX_ONES_MASK) & ~(w) & AGFX_HIGHS_MASK)
+
 static size_t internal_strlen(const char* s) {
-    size_t len = 0;
-    while (s[len]) len++;
-    return len;
+    const uint8_t* p8 = (const uint8_t*)s;
+    while (((uintptr_t)p8 & (sizeof(uintptr_t) - 1)) != 0) {
+        if (*p8 == '\0') return (size_t)((const char*)p8 - s);
+        p8++;
+    }
+    const agfx_aligned_word_t* p_word = (const agfx_aligned_word_t*)p8;
+    while (1) {
+        if (AGFX_HAS_ZERO_BYTE(p_word[0])) break;
+        if (AGFX_HAS_ZERO_BYTE(p_word[1])) { p_word += 1; break; }
+        if (AGFX_HAS_ZERO_BYTE(p_word[2])) { p_word += 2; break; }
+        if (AGFX_HAS_ZERO_BYTE(p_word[3])) { p_word += 3; break; }
+        p_word += 4;
+    }
+    p8 = (const uint8_t*)p_word;
+    while (*p8 != '\0') p8++;
+    return (size_t)((const char*)p8 - s);
 }
 
 static void* internal_memcpy(void* dest, const void* src, size_t n) {
-    uint8_t* d = (uint8_t*)dest;
-    const uint8_t* s = (const uint8_t*)src;
-    while (n--) *d++ = *s++;
+    uint8_t* d8 = (uint8_t*)dest;
+    const uint8_t* s8 = (const uint8_t*)src;
+    if (n < sizeof(uintptr_t) * 2) {
+        while (n--) *d8++ = *s8++;
+        return dest;
+    }
+    while (((uintptr_t)d8 & (sizeof(uintptr_t) - 1)) != 0) {
+        *d8++ = *s8++;
+        n--;
+    }
+#if AGFX_FAST_UNALIGNED_ACCESS
+    agfx_aligned_word_t* d_word = (agfx_aligned_word_t*)d8;
+    const agfx_unaligned_word_t* s_word = (const agfx_unaligned_word_t*)s8;
+    size_t words = n / sizeof(uintptr_t);
+    size_t unrolled = words >> 3;
+    while (unrolled--) {
+        d_word[0] = s_word[0]; d_word[1] = s_word[1];
+        d_word[2] = s_word[2]; d_word[3] = s_word[3];
+        d_word[4] = s_word[4]; d_word[5] = s_word[5];
+        d_word[6] = s_word[6]; d_word[7] = s_word[7];
+        d_word += 8; s_word += 8;
+    }
+    size_t rem_words = words & 7;
+    while (rem_words--) *d_word++ = *s_word++;
+    d8 = (uint8_t*)d_word;
+    s8 = (const uint8_t*)s_word;
+    n &= (sizeof(uintptr_t) - 1);
+#else
+    if (((uintptr_t)s8 & (sizeof(uintptr_t) - 1)) == 0) {
+        agfx_aligned_word_t* d_word = (agfx_aligned_word_t*)d8;
+        const agfx_aligned_word_t* s_word = (const agfx_aligned_word_t*)s8;
+        size_t words = n / sizeof(uintptr_t);
+        size_t unrolled = words >> 3;
+        while (unrolled--) {
+            d_word[0] = s_word[0]; d_word[1] = s_word[1];
+            d_word[2] = s_word[2]; d_word[3] = s_word[3];
+            d_word[4] = s_word[4]; d_word[5] = s_word[5];
+            d_word[6] = s_word[6]; d_word[7] = s_word[7];
+            d_word += 8; s_word += 8;
+        }
+        size_t rem_words = words & 7;
+        while (rem_words--) *d_word++ = *s_word++;
+        d8 = (uint8_t*)d_word;
+        s8 = (const uint8_t*)s_word;
+        n &= (sizeof(uintptr_t) - 1);
+    } else {
+        size_t unrolled_bytes = n >> 3;
+        while (unrolled_bytes--) {
+            d8[0] = s8[0]; d8[1] = s8[1]; d8[2] = s8[2]; d8[3] = s8[3];
+            d8[4] = s8[4]; d8[5] = s8[5]; d8[6] = s8[6]; d8[7] = s8[7];
+            d8 += 8; s8 += 8;
+        }
+        n &= 7;
+    }
+#endif
+    while (n--) *d8++ = *s8++;
     return dest;
 }
 
 static void* internal_memset(void* ptr, int value, size_t n) {
-    uint8_t* p = (uint8_t*)ptr;
-    while (n--) *p++ = (uint8_t)value;
+    uint8_t* p8 = (uint8_t*)ptr;
+    uint8_t byte_val = (uint8_t)value;
+    if (n < sizeof(uintptr_t) * 2) {
+        while (n--) *p8++ = byte_val;
+        return ptr;
+    }
+    while (((uintptr_t)p8 & (sizeof(uintptr_t) - 1)) != 0) {
+        *p8++ = byte_val;
+        n--;
+    }
+    uintptr_t pattern = byte_val;
+    pattern |= pattern << 8;
+#if UINTPTR_MAX >= 0xFFFFFFFFU
+    pattern |= pattern << 16;
+#endif
+#if UINTPTR_MAX >= 0xFFFFFFFFFFFFFFFFULL
+    pattern |= pattern << 32;
+#endif
+    agfx_aligned_word_t* p_word = (agfx_aligned_word_t*)p8;
+    size_t words = n / sizeof(uintptr_t);
+    size_t unrolled = words >> 3;
+    while (unrolled--) {
+        p_word[0] = pattern; p_word[1] = pattern;
+        p_word[2] = pattern; p_word[3] = pattern;
+        p_word[4] = pattern; p_word[5] = pattern;
+        p_word[6] = pattern; p_word[7] = pattern;
+        p_word += 8;
+    }
+    size_t rem_words = words & 7;
+    while (rem_words--) *p_word++ = pattern;
+    p8 = (uint8_t*)p_word;
+    size_t rem_bytes = n & (sizeof(uintptr_t) - 1);
+    while (rem_bytes--) *p8++ = byte_val;
     return ptr;
 }
 
@@ -56,6 +172,11 @@ static float agfx_pow(float x, float y) {
     for(int i=0; i<15; i++) res = (2.0f*res + z/(res*res))/3.0f;
     return x < 0 ? -res : res;
 }
+
+#undef AGFX_ONES_MASK
+#undef AGFX_HIGHS_MASK
+#undef AGFX_FAST_UNALIGNED_ACCESS
+#undef AGFX_HAS_ZERO_BYTE
 
 #define STBTT_NO_STDIO
 #define STBTT_assert(x)    ((void)(0))
